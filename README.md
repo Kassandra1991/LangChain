@@ -16,7 +16,7 @@ pip install -r requirements.txt
 
 In each new terminal, run `source .venv/bin/activate` again before running the commands below.
 
-The project uses `langchain` and `langchain-openai` for the assistant and document search, `langsmith` for tracing and datasets, `python-dotenv` to load settings, and `numpy` for similarity search in the in-memory vector store.
+The project uses `langchain` and `langchain-openai` for the assistant and document search, `langgraph` for the step-by-step support workflow, `langsmith` for tracing and datasets, `python-dotenv` to load settings, and `numpy` for similarity search in the in-memory vector store.
 
 ### 2. Configure environment variables
 
@@ -46,6 +46,7 @@ The scripts load `.env` automatically with `python-dotenv`.
 | `structured_output.py` | Extracts structured details from customer messages. |
 | `rag.py` | Searches shop documents and generates answers with source citations. |
 | `shop_docs/` | Contains the shop's policy documents as Markdown files. |
+| `support_graph.py` | Runs a LangGraph workflow that classifies a question and routes it to the appropriate answer or clarification. |
 | `create_dataset.py` | Creates a LangSmith dataset with sample questions and reference answers. |
 | `dataset.py`, `evaluators.py`, `experiments.py` | Empty files reserved for future evaluation work. |
 
@@ -117,7 +118,32 @@ Before every search, both `rag.py` and the chat check this folder. If a document
 
 The general refund period is also written in `get_refund_policy` in `tools.py`. If you change that period in `shop_docs/returns.md`, update `tools.py` as well.
 
-### 4. LangSmith tracing and dataset
+### 4. LangGraph support workflow
+
+```bash
+python support_graph.py
+```
+
+By default, this runs the graph with `Where is order 1001?`. To ask your own question:
+
+```bash
+python support_graph.py "How much is a laptop?"
+```
+
+The graph starts at `START`, runs `receive_question`, and then runs `classify_question`. After classification, it chooses one branch:
+
+| Category | Branch | Action |
+|---|---|---|
+| `order` | `orders` | Looks up the order status with `get_order_status`. |
+| `price` | `prices` | Looks up the product price with `get_product_price`. |
+| `refund` or `policy` | `policies` | Searches shop documents and answers with source citations. |
+| `other` | `clarification` | Asks the customer to clarify the question. |
+
+If an order question has no order number, or a price question has no product name, the graph also goes to `clarification`. The selected branch leads to `END`.
+
+The nodes share a state dictionary containing the question, its classification, and the answer. Classification extends the `SupportRequest` schema from `structured_output.py` with a general policy category and a product name. The script prints the changes made by each node. Each run starts with a new state.
+
+### 5. LangSmith tracing and dataset
 
 To trace the chat, set `LANGSMITH_TRACING=true` in `.env`, fill in `LANGSMITH_API_KEY` and `LANGSMITH_ENDPOINT`, and run:
 
