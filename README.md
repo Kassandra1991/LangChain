@@ -1,10 +1,12 @@
 # LangSmith evaluation lab
 
-This project is an online-shop customer support agent and a LangSmith evaluation lab. The agent answers questions about order status, product prices, and the refund policy by calling local tools. A separate script can create a LangSmith dataset of sample questions with reference answers. An evaluation run is not implemented yet.
+This project is an online-shop customer support assistant built for learning LangChain and LangSmith. It answers questions about orders and product prices using local data, and answers questions about shop policies by searching documents. A separate script creates a LangSmith dataset for evaluating the assistant. Automated evaluation is not implemented yet.
 
-## Install
+## Setup
 
-From the project folder, create a virtual environment and install the packages in `requirements.txt`:
+### 1. Install dependencies
+
+From the project folder, create and activate a virtual environment:
 
 ```bash
 python3 -m venv .venv
@@ -12,68 +14,138 @@ source .venv/bin/activate
 pip install -r requirements.txt
 ```
 
-`requirements.txt` lists `langchain`, `langchain-openai`, `langsmith`, and `python-dotenv`.
+In each new terminal, run `source .venv/bin/activate` again before running the commands below.
 
-## Environment variables
+The project uses `langchain` and `langchain-openai` for the assistant and document search, `langsmith` for tracing and datasets, `python-dotenv` to load settings, and `numpy` for similarity search in the in-memory vector store.
 
-Create a `.env` file in the project folder. Set these names only; do not commit the file:
+### 2. Configure environment variables
 
-- `OPENAI_API_KEY`
-- `OPENAI_MODEL`
-- `LANGSMITH_API_KEY`
-- `LANGSMITH_TRACING`
-- `LANGSMITH_ENDPOINT`
+Create a `.env` file in the project folder with the following entries. Replace the placeholders with your own values. Git ignores `.env`; do not commit it.
 
-`agent.py` and `create_dataset.py` load `.env` with `python-dotenv`. `agent.py` reads `OPENAI_MODEL` and passes `openai:<OPENAI_MODEL>` into `create_agent`, which builds a `ChatOpenAI` model. `ChatOpenAI` reads `OPENAI_API_KEY`. The LangSmith client and tracing use `LANGSMITH_API_KEY`, `LANGSMITH_TRACING`, and `LANGSMITH_ENDPOINT`.
+```dotenv
+OPENAI_API_KEY=your_openai_api_key
+OPENAI_MODEL=your_openai_model
+LANGSMITH_TRACING=false
+LANGSMITH_API_KEY=your_langsmith_api_key
+LANGSMITH_ENDPOINT=your_langsmith_endpoint
+```
 
-## How the files fit together
+- `OPENAI_API_KEY` and `OPENAI_MODEL` are required for all chat, structured output, and document search features. These features make paid OpenAI API calls.
+- LangSmith settings are optional for local use. Set `LANGSMITH_TRACING=true` and provide the LangSmith key and endpoint to record traces. Creating the dataset also requires LangSmith credentials.
 
-- `tools.py` holds in-memory order and product data and three tools: `get_order_status`, `get_product_price`, and `get_refund_policy`.
-- `prompts.py` defines `BASIC_PROMPT` and `IMPROVED_PROMPT`.
-- `agent.py` loads `.env`, chooses a prompt, and builds the agent with `create_agent`: the OpenAI model, the three tools, and the system prompt.
-- `main.py` runs an interactive chat with that agent.
-- `create_dataset.py` creates the LangSmith dataset `customer-support-evaluation` if it does not already exist.
-- `dataset.py`, `evaluators.py`, and `experiments.py` are empty.
+The scripts load `.env` automatically with `python-dotenv`.
 
-On each question the agent can call a tool, read the tool result, and then write the reply. The model chooses the tool from the question, the system prompt, and the tool descriptions.
+## Project files
 
-## Run the chat
+| File or folder | Purpose |
+|---|---|
+| `main.py` | Starts the interactive customer support chat. |
+| `agent.py` | Builds the chat agent with the OpenAI model, tools, and selected system prompt. |
+| `prompts.py` | Defines the `basic` and `improved` system prompts. |
+| `tools.py` | Stores sample orders and prices and provides tools for order status, product prices, and the refund policy. |
+| `structured_output.py` | Extracts structured details from customer messages. |
+| `rag.py` | Searches shop documents and generates answers with source citations. |
+| `shop_docs/` | Contains the shop's policy documents as Markdown files. |
+| `create_dataset.py` | Creates a LangSmith dataset with sample questions and reference answers. |
+| `dataset.py`, `evaluators.py`, `experiments.py` | Empty files reserved for future evaluation work. |
 
-With the virtual environment active:
+## Run the features
+
+### 1. Customer support chat
 
 ```bash
 python main.py
 ```
 
-Type a customer question and press Enter. The agent prints a reply. Type `exit` to stop. Each question is sent on its own; earlier turns are not kept in the next call. `main.py` traces the run as `Customer Support Agent` with the tag `basic-prompt`, then waits for tracers to finish.
+Try `Where is order 1001?`, `How much is a laptop?`, or `What does the warranty cover?`. Type `exit` to stop.
 
-## Create the dataset
+For each question, the agent chooses which tools to call, reads their results, and writes a reply:
+
+- `get_order_status` looks up an order. Sample order numbers are 1001 to 1004.
+- `get_product_price` looks up the price of a laptop, phone, headphones, or keyboard.
+- `get_refund_policy` returns the general 30-day refund policy.
+- `search_shop_policies` searches the documents in `shop_docs/`.
+
+Each question is handled independently; the chat does not remember earlier questions.
+
+#### Choose a system prompt
+
+`main.py` uses `build_agent("basic")`. To use the more detailed prompt, change that line to `build_agent("improved")` and restart the chat. You can also change the `basic-prompt` tag in `main.py` to `improved-prompt` so the two versions are easy to distinguish in LangSmith.
+
+- `basic` gives the assistant a short instruction to answer using the available tools.
+- `improved` adds rules: which tool to use, not to invent information, to ask for clarification, to explain when an order or product is not found, and to keep replies concise.
+
+Both prompts tell the agent to search shop documents for policy questions and cite its sources.
+
+### 2. Structured output
+
+```bash
+python structured_output.py
+```
+
+This script sends two sample questions to the model, making one OpenAI call per question. For each question, it prints:
+
+- `category`: `order`, `price`, `refund`, or `other`;
+- `order_id`: the order number, or `None` if the message does not contain one;
+- `summary`: a one-sentence summary of the request.
+
+The script extracts information only from the customer's message. It does not look up orders or prices.
+
+### 3. Answers from shop documents (RAG)
+
+```bash
+python rag.py
+```
+
+By default, this script answers two questions: `How long does standard delivery take?` and `Do you offer student discounts?`.
+
+To ask your own question:
+
+```bash
+python rag.py "What does the warranty cover?"
+```
+
+Retrieval-augmented generation (RAG) finds relevant documents and gives them to the model together with the question. The script prints the two most relevant documents and then an answer that cites the files used, for example `[delivery.md]`. If the documents do not contain the answer, the assistant is instructed to say so. The same document search is available in the chat through `search_shop_policies`.
+
+The documents are stored as embeddings, created with OpenAI `text-embedding-3-small`, in an in-memory vector store. The store is created on the first search.
+
+#### Update shop documents
+
+To add information, create a new `.md` file directly in `shop_docs/`. To change or remove information, edit or delete an existing file.
+
+Before every search, both `rag.py` and the chat check this folder. If a document was added, changed, renamed, or deleted, the search index is rebuilt. Otherwise, the existing index is reused. No restart is needed. If rebuilding fails, the previous index remains in memory and the next search tries again.
+
+The general refund period is also written in `get_refund_policy` in `tools.py`. If you change that period in `shop_docs/returns.md`, update `tools.py` as well.
+
+### 4. LangSmith tracing and dataset
+
+To trace the chat, set `LANGSMITH_TRACING=true` in `.env`, fill in `LANGSMITH_API_KEY` and `LANGSMITH_ENDPOINT`, and run:
+
+```bash
+python main.py
+```
+
+`main.py` names each chat run `Customer Support Agent` and tags it `basic-prompt` by default. When the chat exits, it waits for pending traces to be sent.
+
+To create the evaluation dataset:
 
 ```bash
 python create_dataset.py
 ```
 
-If `customer-support-evaluation` does not exist, the script creates it with the description `Testing our customer support agent` and uploads six examples. Each example has `inputs.question` and `reference_outputs.answer`:
+This creates the LangSmith dataset `customer-support-evaluation` with six examples. Each example contains a question in `inputs.question` and a reference answer in `reference_outputs.answer`:
 
-- `Where is order 1001?` → `Shipped`
-- `What is the status of order 1002?` → `Processing`
-- `Where is order 1003?` → `Delivered`
-- `How much is a laptop?` → `799`
-- `How much is a phone?` → `499`
-- `How much are headphones?` → `89`
+| Question | Reference answer |
+|---|---|
+| Where is order 1001? | Shipped |
+| What is the status of order 1002? | Processing |
+| Where is order 1003? | Delivered |
+| How much is a laptop? | 799 |
+| How much is a phone? | 499 |
+| How much are headphones? | 89 |
 
-If the dataset already exists, the script prints `Dataset already exists.` A second run does not update the examples.
+If the dataset already exists, the script prints `Dataset already exists.` and leaves it unchanged.
 
-## `basic` and `improved` prompts
+## Not implemented yet
 
-`build_agent` in `agent.py` uses `IMPROVED_PROMPT` only when `prompt_version` is `"improved"`. Any other value, including the default `"basic"`, uses `BASIC_PROMPT`.
-
-`BASIC_PROMPT` says the assistant should answer customer questions with the available tools. It does not name the tools or add extra rules.
-
-`IMPROVED_PROMPT` names which tool to use for order, price, and refund questions. It also says not to invent information, to ask for clarification when information is missing, to say when a product or order is not found, to use more than one tool when needed, and to keep the reply clear, accurate, and concise.
-
-`main.py` currently calls `build_agent("basic")`, so the chat uses `BASIC_PROMPT` only.
-
-## What is not ready yet
-
-`dataset.py`, `evaluators.py`, and `experiments.py` are empty. There is no evaluation wrapper, no scorer, and no experiment script, so an evaluation run cannot be started. The chat in `main.py` and dataset creation in `create_dataset.py` are the parts that run today.
+There is no evaluation wrapper, scorer, or experiment script, so an evaluation run cannot be started yet.
