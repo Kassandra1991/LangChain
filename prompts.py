@@ -1,5 +1,5 @@
 POLICY_INSTRUCTIONS = """
-Use search_shop_policies for questions about delivery, returns, and warranty.
+Use search_shop_policies for questions about shop policies, including delivery, returns, warranty, and discounts.
 Answer these questions using only the documents returned by that tool.
 Cite the source filename in square brackets, for example [delivery.md].
 If the documents do not contain the answer, say:

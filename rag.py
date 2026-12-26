@@ -30,26 +30,37 @@ prompt = ChatPromptTemplate.from_messages(
 )
 
 retriever = None
+indexed_files = None
 
 
 def retrieve_context(question: str) -> str:
-    global retriever
+    global retriever, indexed_files
 
-    # Build the search index on first use and reuse it afterwards.
-    if retriever is None:
+    # Check for added, changed, renamed, or deleted files before each search.
+    current_files = {
+        path.name: path.read_text(encoding="utf-8")
+        for path in sorted(DOCS_DIR.glob("*.md"))
+    }
+
+    if current_files != indexed_files:
         load_dotenv()
-        documents = []
-        for path in sorted(DOCS_DIR.glob("*.md")):
-            documents.append(
-                Document(
-                    page_content=path.read_text(encoding="utf-8"),
-                    metadata={"source": path.name},
-                )
-            )
+        documents = [
+            Document(page_content=content, metadata={"source": name})
+            for name, content in current_files.items()
+        ]
 
-        embeddings = OpenAIEmbeddings(model="text-embedding-3-small")
-        vector_store = InMemoryVectorStore.from_documents(documents, embeddings)
-        retriever = vector_store.as_retriever(search_kwargs={"k": 2})
+        new_retriever = None
+        if documents:
+            embeddings = OpenAIEmbeddings(model="text-embedding-3-small")
+            vector_store = InMemoryVectorStore.from_documents(documents, embeddings)
+            new_retriever = vector_store.as_retriever(search_kwargs={"k": 2})
+
+        # Keep the previous index if building the new one fails.
+        retriever = new_retriever
+        indexed_files = current_files
+
+    if retriever is None:
+        return ""
 
     found = retriever.invoke(question)
     return "\n\n".join(
@@ -59,7 +70,7 @@ def retrieve_context(question: str) -> str:
 
 @tool
 def search_shop_policies(query: str) -> str:
-    """Search the online shop's documents about delivery, returns, and warranty."""
+    """Search the online shop's policy documents, including delivery, returns, warranty, and discounts."""
     return retrieve_context(query)
 
 
