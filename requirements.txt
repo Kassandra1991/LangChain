@@ -4,3 +4,4 @@ langsmith
 python-dotenv
 numpy
 langgraph
+langgraph-checkpoint-sqlite

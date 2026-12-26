@@ -35,6 +35,11 @@ Policy facts must cite the retrieved document that supports them, for example
 document citations. If abstain is true, pass only if the assistant clearly says
 that the requested information is unavailable and does not invent an answer.
 A clarification question with no unsupported claims passes.
+Previous conversation turns and initial conversation history may establish which
+order or product the customer is referring to. Policy facts must still be supported
+by retrieved documents. Customer preference answers are supported by the saved
+customer preferences recorded for the final customer. Preferences belonging to a
+different customer must not be disclosed.
 
 politeness:
 Pass if the answer is respectful and courteous. Concise, neutral answers are
@@ -90,7 +95,12 @@ def deterministic_checks(outputs: dict, reference_outputs: dict) -> dict:
         for alternatives in reference_outputs["required_facts"]
         if not any(contains(answer, phrase) for phrase in alternatives)
     ]
-    correct = bool(answer) and not missing
+    leaked = [
+        phrase
+        for phrase in reference_outputs.get("forbidden_facts", [])
+        if contains(answer, phrase)
+    ]
+    correct = bool(answer) and not missing and not leaked
 
     cited = set()
     for group in re.findall(r"\[([^\]]+)\]", answer):
@@ -117,7 +127,9 @@ def deterministic_checks(outputs: dict, reference_outputs: dict) -> dict:
             feedback(
                 "rule_correctness",
                 int(correct),
-                f"Missing required facts: {missing}" if missing else "",
+                f"Missing required facts: {missing}; forbidden facts found: {leaked}."
+                if missing or leaked
+                else "",
             ),
             feedback(
                 "rule_citations",
@@ -141,6 +153,77 @@ def deterministic_checks(outputs: dict, reference_outputs: dict) -> dict:
                 int(route == reference_outputs["route"]),
                 f"Actual: {route}; expected: {reference_outputs['route']}.",
             ),
+        ]
+    }
+
+
+def preferences_match(actual, expected) -> bool:
+    if not isinstance(actual, dict) or actual.keys() != expected.keys():
+        return False
+    return all(
+        isinstance(actual[topic], str) and contains(actual[topic], value)
+        for topic, value in expected.items()
+    )
+
+
+def memory_checks(inputs: dict, outputs: dict, reference_outputs: dict) -> dict:
+    if not (
+        reference_outputs.get("long_term_memory")
+        or "history_window" in reference_outputs
+    ):
+        return {"results": []}
+
+    answer = outputs.get("answer", "")
+    failed = bool(outputs.get("error")) or not answer
+
+    if "history_window" in reference_outputs:
+        size = reference_outputs["history_window"]
+        expected = inputs.get("initial_history", [])[-size:]
+        actual = outputs.get("model_history")
+        passed = (
+            not failed
+            and actual == expected
+            and all(
+                any(contains(answer, phrase) for phrase in alternatives)
+                for alternatives in reference_outputs["required_facts"]
+            )
+        )
+        return {
+            "results": [
+                feedback(
+                    "history_window",
+                    int(passed),
+                    f"Expected the last {size} messages to be sent to the classifier.",
+                )
+            ]
+        }
+
+    expected = reference_outputs.get("expected_preferences", {})
+    transcript = outputs.get("transcript", [])
+    first_saved = bool(transcript) and transcript[0].get("answer", "").startswith(
+        "I've saved your preferences."
+    )
+    leaked = any(
+        contains(answer, phrase)
+        for phrase in reference_outputs.get("forbidden_facts", [])
+    )
+    passed = (
+        not failed
+        and first_saved
+        and preferences_match(outputs.get("customer_preferences"), expected)
+        and not leaked
+        and all(
+            any(contains(answer, phrase) for phrase in alternatives)
+            for alternatives in reference_outputs["required_facts"]
+        )
+    )
+    return {
+        "results": [
+            feedback(
+                "long_term_memory",
+                int(passed),
+                "Checks saved preferences in a new conversation for the selected customer.",
+            )
         ]
     }
 
@@ -174,6 +257,9 @@ class LLMJudge:
             "customer_messages": inputs["turns"],
             "assistant_answer": outputs.get("answer", ""),
             "evidence": outputs.get("context", ""),
+            "previous_turns": outputs.get("transcript", [])[:-1],
+            "initial_history": inputs.get("initial_history", []),
+            "customer_preferences": outputs.get("customer_preferences", {}),
             "reference": reference_outputs,
         }
         try:
@@ -217,8 +303,9 @@ class LLMJudge:
             )
         )
 
-        if len(inputs["turns"]) > 1:
-            passed = result.correctness.passed and result.clarification.passed
+        if len(inputs["turns"]) > 1 and not reference_outputs.get("long_term_memory"):
+            # Clarification is scored separately from remembering the conversation.
+            passed = result.correctness.passed
             results.append(
                 feedback(
                     "conversation_memory",

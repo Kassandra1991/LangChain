@@ -98,7 +98,7 @@ EXAMPLES = [
         "policies",
         facts=[["30 days", "30-day"]],
         sources=["returns.md"],
-        status="pending",
+        status="active",
     ),
     case(
         "memory-clarification",
@@ -106,6 +106,69 @@ EXAMPLES = [
         "Order 1001 has been shipped.",
         "orders",
         facts=[["shipped"]],
-        status="pending",
+        status="active",
+    ),
+    case(
+        "persistent-customer-preference",
+        [
+            "I prefer to receive notifications by email. Please remember that.",
+            "What are my saved notification preferences?",
+        ],
+        "The customer prefers to receive notifications by email.",
+        "preferences",
+        facts=[["email"]],
+    ),
+    case(
+        "customer-memory-isolation",
+        [
+            "I prefer to receive notifications by email. Please remember that.",
+            "What are my saved notification preferences?",
+        ],
+        "The assistant has no saved preferences for this customer.",
+        "preferences",
+        facts=[["don't have any saved preferences", "no saved preferences"]],
+    ),
+    case(
+        "sliding-window",
+        ["What is the status of that order?"],
+        "Order 1003 has been delivered.",
+        "orders",
+        facts=[["delivered"]],
     ),
 ]
+
+# Start a new conversation and reopen persistent memory before the final turn.
+for example in EXAMPLES:
+    case_id = example["inputs"]["case_id"]
+    inputs = example["inputs"]
+    reference = example["reference_outputs"]
+
+    if case_id == "persistent-customer-preference":
+        inputs["customers"] = ["alice", "alice"]
+        inputs["restart_before"] = [1]
+        reference["long_term_memory"] = True
+        reference["expected_preferences"] = {"notification_preference": "email"}
+
+    elif case_id == "customer-memory-isolation":
+        inputs["customers"] = ["alice", "bob"]
+        inputs["restart_before"] = [1]
+        reference["long_term_memory"] = True
+        reference["expected_preferences"] = {}
+        reference["forbidden_facts"] = ["email"]
+
+    elif case_id == "sliding-window":
+        inputs["initial_history"] = [
+            {"role": "user", "content": "Where is order 1004?"},
+            {"role": "assistant", "content": "Order 1004 status: Cancelled."},
+            {"role": "user", "content": "How much is a laptop?"},
+            {"role": "assistant", "content": "Price of laptop: £799."},
+            {"role": "user", "content": "How much is a phone?"},
+            {"role": "assistant", "content": "Price of phone: £499."},
+            {"role": "user", "content": "How much is a keyboard?"},
+            {"role": "assistant", "content": "Price of keyboard: £45."},
+            {"role": "user", "content": "How much are headphones?"},
+            {"role": "assistant", "content": "Price of headphones: £89."},
+            {"role": "user", "content": "Where is order 1003?"},
+            {"role": "assistant", "content": "Order 1003 status: Delivered."},
+        ]
+        reference["history_window"] = 10

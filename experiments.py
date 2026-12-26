@@ -1,7 +1,9 @@
 import argparse
 import os
+import tempfile
 import time
 from datetime import datetime, timezone
+from pathlib import Path
 from uuid import uuid4
 
 from dotenv import load_dotenv
@@ -12,40 +14,88 @@ from langsmith.schemas import Example
 
 from create_dataset import sync_dataset
 from dataset import DATASET_NAME, EXAMPLES
-from evaluators import LLMJudge, deterministic_checks, performance, token_counts
-from support_graph import build_graph
+from evaluators import (
+    LLMJudge,
+    deterministic_checks,
+    memory_checks,
+    performance,
+    token_counts,
+)
+from support_graph import build_graph, conversation_config, open_memory_store
 
 
 def is_pending(inputs):
-    return inputs.get("status") == "pending" or len(inputs.get("turns", [])) > 1
+    return inputs.get("status") == "pending"
 
 
 def make_target(graph):
     def run_graph(inputs: dict) -> dict:
         if is_pending(inputs):
-            raise ValueError("This case is pending until conversation memory is added.")
+            raise ValueError("This case is pending.")
 
-        start = time.perf_counter()
-        state = {}
-        route = None
-        try:
-            with get_usage_metadata_callback() as usage:
-                for update in graph.stream(
-                    {"question": inputs["turns"][0]},
-                    stream_mode="updates",
-                ):
-                    for node, changes in update.items():
-                        state.update(changes)
-                        route = node
-            return {
-                "answer": state.get("answer", ""),
-                "route": route,
-                "context": state.get("context", ""),
-                "latency_seconds": round(time.perf_counter() - start, 3),
-                **token_counts(usage),
-            }
-        except Exception as exc:
-            return {"error": type(exc).__name__}
+        # Keep evaluation data separate from the user's saved customer memory.
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "customer_memory.sqlite3"
+            store = None
+            current_graph = graph
+            thread_id = str(uuid4())
+            customers = inputs.get("customers", [None] * len(inputs["turns"]))
+            start = time.perf_counter()
+            transcript = []
+            try:
+                if any(customer is not None for customer in customers):
+                    store = open_memory_store(path)
+                    current_graph = build_graph(store=store)
+
+                with get_usage_metadata_callback() as usage:
+                    for index, question in enumerate(inputs["turns"]):
+                        if index in inputs.get("restart_before", []):
+                            if store is not None:
+                                store.conn.close()
+                                store = open_memory_store(path)
+                            current_graph = build_graph(store=store)
+                            thread_id = str(uuid4())
+
+                        config = conversation_config(thread_id, customers[index])
+                        initial = {"question": question}
+                        if index == 0 and inputs.get("initial_history"):
+                            initial["history"] = inputs["initial_history"]
+
+                        state = {}
+                        route = None
+                        for update in current_graph.stream(
+                            initial,
+                            stream_mode="updates",
+                            config=config,
+                        ):
+                            for node, changes in update.items():
+                                state.update(changes)
+                                if node != "save_history":
+                                    route = node
+                        transcript.append(
+                            {
+                                "question": question,
+                                "answer": state.get("answer", ""),
+                                "route": route,
+                                "customer_id": customers[index],
+                            }
+                        )
+
+                return {
+                    "answer": state.get("answer", ""),
+                    "route": route,
+                    "context": state.get("context", ""),
+                    "customer_preferences": state.get("customer_preferences", {}),
+                    "model_history": state.get("model_history", []),
+                    "transcript": transcript,
+                    "latency_seconds": round(time.perf_counter() - start, 3),
+                    **token_counts(usage),
+                }
+            except Exception as exc:
+                return {"error": type(exc).__name__}
+            finally:
+                if store is not None:
+                    store.conn.close()
 
     return run_graph
 
@@ -73,6 +123,12 @@ def main():
         action="store_true",
         help="Run locally without uploading the experiment to LangSmith.",
     )
+    parser.add_argument(
+        "--case",
+        action="append",
+        choices=[example["inputs"]["case_id"] for example in EXAMPLES],
+        help="Run only this evaluation case. Repeat to select multiple cases.",
+    )
     args = parser.parse_args()
     load_dotenv()
 
@@ -97,6 +153,8 @@ def main():
     active = []
     for example in examples:
         case_id = example.inputs.get("case_id")
+        if args.case and case_id not in args.case:
+            continue
         if case_id not in known_ids:
             print("Skipping an example that is not part of the current evaluation set.")
         elif is_pending(example.inputs):
@@ -112,7 +170,7 @@ def main():
         results = evaluate(
             make_target(graph),
             data=active,
-            evaluators=[deterministic_checks, LLMJudge(), performance],
+            evaluators=[deterministic_checks, memory_checks, LLMJudge(), performance],
             experiment_prefix="support-graph",
             metadata={"model": os.environ["OPENAI_MODEL"]},
             max_concurrency=0,
