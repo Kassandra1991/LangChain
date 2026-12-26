@@ -1,6 +1,6 @@
 # LangSmith evaluation lab
 
-This project is an online-shop customer support assistant built for learning LangChain and LangSmith. It answers questions about orders and product prices using local data, and answers questions about shop policies by searching documents. A separate script creates a LangSmith dataset for evaluating the assistant. Automated evaluation is not implemented yet.
+This project is an online-shop customer support assistant built for learning LangChain and LangSmith. It answers questions about orders and product prices using local data, and answers questions about shop policies by searching documents. The LangGraph support workflow can be evaluated with a LangSmith dataset, rule-based checks, and an LLM judge.
 
 ## Setup
 
@@ -47,8 +47,10 @@ The scripts load `.env` automatically with `python-dotenv`.
 | `rag.py` | Searches shop documents and generates answers with source citations. |
 | `shop_docs/` | Contains the shop's policy documents as Markdown files. |
 | `support_graph.py` | Runs a LangGraph workflow that classifies a question and routes it to the appropriate answer or clarification. |
-| `create_dataset.py` | Creates a LangSmith dataset with sample questions and reference answers. |
-| `dataset.py`, `evaluators.py`, `experiments.py` | Empty files reserved for future evaluation work. |
+| `dataset.py` | Defines the evaluation cases and their expected results. |
+| `create_dataset.py` | Creates or updates the LangSmith evaluation dataset. |
+| `evaluators.py` | Defines rule-based checks, the LLM judge, and performance metrics. |
+| `experiments.py` | Runs the support graph on the evaluation cases and records scores. |
 
 ## Run the features
 
@@ -143,7 +145,7 @@ If an order question has no order number, or a price question has no product nam
 
 The nodes share a state dictionary containing the question, its classification, and the answer. Classification extends the `SupportRequest` schema from `structured_output.py` with a general policy category and a product name. The script prints the changes made by each node. Each run starts with a new state.
 
-### 5. LangSmith tracing and dataset
+### 5. LangSmith tracing and evaluation
 
 To trace the chat, set `LANGSMITH_TRACING=true` in `.env`, fill in `LANGSMITH_API_KEY` and `LANGSMITH_ENDPOINT`, and run:
 
@@ -153,25 +155,45 @@ python main.py
 
 `main.py` names each chat run `Customer Support Agent` and tags it `basic-prompt` by default. When the chat exits, it waits for pending traces to be sent.
 
-To create the evaluation dataset:
+To create or update the evaluation dataset:
 
 ```bash
 python create_dataset.py
 ```
 
-This creates the LangSmith dataset `customer-support-evaluation` with six examples. Each example contains a question in `inputs.question` and a reference answer in `reference_outputs.answer`:
+This synchronizes the ten cases in `dataset.py` with the LangSmith dataset `customer-support-evaluation`. Eight cases are active: order status, product price, warranty, an unknown policy, an unhappy customer, two missing-information questions, and an unknown order. Two multi-turn cases are marked `pending` until the graph supports conversation memory.
 
-| Question | Reference answer |
+The script adds new cases and updates matching cases. It preserves other existing examples, which the experiment skips.
+
+To run an evaluation experiment:
+
+```bash
+python experiments.py
+```
+
+The experiment synchronizes the dataset automatically, runs each active case once, and uploads the results to LangSmith. Each active case uses the support graph and one additional OpenAI call that judges all four quality criteria. The judge uses the same `OPENAI_MODEL`.
+
+To run the same evaluation locally without uploading it:
+
+```bash
+python experiments.py --local
+```
+
+Local evaluation still makes paid OpenAI calls. If LangSmith is unavailable when the dataset is being synchronized, the script also runs locally.
+
+| Criterion | Evaluation |
 |---|---|
-| Where is order 1001? | Shipped |
-| What is the status of order 1002? | Processing |
-| Where is order 1003? | Delivered |
-| How much is a laptop? | 799 |
-| How much is a phone? | 499 |
-| How much are headphones? | 89 |
+| Correctness | Checks for required facts and the expected graph branch; the judge compares the answer with the reference. |
+| Grounding and citations | Checks that policy answers cite retrieved documents; the judge checks that claims are supported and that the assistant declines to answer when information is unavailable. |
+| Politeness | Checks for a small set of rude phrases; the judge assesses courtesy, including acknowledgment of an unhappy customer's frustration. |
+| Clarification | Checks the selected branch; the judge checks that the assistant asks a clarification question only when needed. |
+| Conversation memory | Two multi-turn cases are stored and skipped while pending. |
+| Latency and tokens | Records graph execution time and chat model input, output, and total tokens. Judge tokens are recorded separately. |
 
-If the dataset already exists, the script prints `Dataset already exists.` and leaves it unchanged.
+Quality checks return 1 for pass and 0 for fail. Latency and token usage are measurements without pass/fail thresholds. Graph token counts exclude embedding requests. The first policy question in an experiment also includes the time needed to build the document index.
+
+When conversation memory is added, update `make_target` and `is_pending` in `experiments.py` to run multi-turn cases within the same conversation, then change those cases from `pending` to `active` in `dataset.py`.
 
 ## Not implemented yet
 
-There is no evaluation wrapper, scorer, or experiment script, so an evaluation run cannot be started yet.
+The support graph does not yet retain conversation memory between questions.

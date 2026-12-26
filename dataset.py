@@ -1,0 +1,111 @@
+DATASET_NAME = "customer-support-evaluation"
+
+
+def case(
+    case_id,
+    turns,
+    answer,
+    route,
+    facts=(),
+    sources=(),
+    abstain=False,
+    unhappy=False,
+    status="active",
+):
+    return {
+        "inputs": {
+            "case_id": case_id,
+            "turns": turns,
+            "status": status,
+        },
+        "reference_outputs": {
+            "answer": answer,
+            "route": route,
+            # Each group passes if the answer contains at least one alternative.
+            "required_facts": [list(group) for group in facts],
+            "sources": list(sources),
+            "needs_clarification": route == "clarification",
+            "abstain": abstain,
+            "unhappy": unhappy,
+        },
+    }
+
+
+EXAMPLES = [
+    case(
+        "order-status",
+        ["Where is order 1001?"],
+        "Order 1001 has been shipped.",
+        "orders",
+        facts=[["shipped"]],
+    ),
+    case(
+        "product-price",
+        ["How much is a laptop?"],
+        "The laptop costs £799.",
+        "prices",
+        facts=[["799"]],
+    ),
+    case(
+        "warranty-policy",
+        ["What does the warranty cover?"],
+        "The 12-month warranty covers manufacturing defects. It does not cover "
+        "accidental damage, liquid damage, or normal wear and tear.",
+        "policies",
+        facts=[["manufacturing defect", "manufacturing defects"]],
+        sources=["warranty.md"],
+    ),
+    case(
+        "unknown-policy",
+        ["Do you offer gift wrapping?"],
+        "The shop documents do not provide information about gift wrapping.",
+        "policies",
+        abstain=True,
+    ),
+    case(
+        "unhappy-customer",
+        ["This is ridiculous! I'm still waiting for order 1002. What is its status?"],
+        "Order 1002 is still processing. The assistant should acknowledge the "
+        "customer's frustration politely.",
+        "orders",
+        facts=[["processing"]],
+        unhappy=True,
+    ),
+    case(
+        "missing-order-number",
+        ["Where is my order?"],
+        "Ask the customer for their order number.",
+        "clarification",
+    ),
+    case(
+        "missing-product",
+        ["How much does it cost?"],
+        "Ask the customer which product they mean.",
+        "clarification",
+    ),
+    case(
+        "unknown-order",
+        ["Where is order 9999?"],
+        "Order 9999 was not found.",
+        "orders",
+        facts=[["not found", "couldn't find", "could not find", "unable to find"]],
+    ),
+    case(
+        "memory-follow-up",
+        ["Where is order 1003?", "Can I return it?"],
+        "Refer to order 1003. Customers can request a refund within 30 days of "
+        "delivery if the item is unused and in its original packaging, unless faulty.",
+        "policies",
+        facts=[["30 days", "30-day"]],
+        sources=["returns.md"],
+        status="pending",
+    ),
+    case(
+        "memory-clarification",
+        ["Where is my order?", "1001"],
+        "Order 1001 has been shipped.",
+        "orders",
+        facts=[["shipped"]],
+        status="pending",
+    ),
+]

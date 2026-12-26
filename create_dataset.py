@@ -1,61 +1,61 @@
 from dotenv import load_dotenv
 from langsmith import Client
 
-
-load_dotenv()
-
-
-client = Client()
+from dataset import DATASET_NAME, EXAMPLES
 
 
-dataset_name = "customer-support-evaluation"
+def find_existing(existing, example):
+    inputs = example["inputs"]
+    for old in existing:
+        if old.inputs.get("case_id") == inputs["case_id"]:
+            return old
+
+    # Migrate examples from the original single-question dataset.
+    if len(inputs["turns"]) == 1:
+        for old in existing:
+            if (
+                "case_id" not in old.inputs
+                and old.inputs.get("question") == inputs["turns"][0]
+            ):
+                return old
+    return None
 
 
-if not client.has_dataset(dataset_name=dataset_name):
+def sync_dataset(client):
+    if not client.has_dataset(dataset_name=DATASET_NAME):
+        client.create_dataset(
+            dataset_name=DATASET_NAME,
+            description="Testing our customer support agent",
+        )
 
+    existing = list(client.list_examples(dataset_name=DATASET_NAME))
+    new_examples = []
+    updated = 0
 
-    client.create_dataset(
-        dataset_name=dataset_name,
-        description="Testing our customer support agent"
+    for example in EXAMPLES:
+        old = find_existing(existing, example)
+        if old is None:
+            new_examples.append(example)
+        elif (
+            old.inputs != example["inputs"]
+            or old.outputs != example["reference_outputs"]
+        ):
+            client.update_example(
+                old.id,
+                inputs=example["inputs"],
+                outputs=example["reference_outputs"],
+            )
+            updated += 1
+
+    if new_examples:
+        client.create_examples(dataset_name=DATASET_NAME, examples=new_examples)
+
+    print(
+        f"Dataset {DATASET_NAME}: {len(new_examples)} added, "
+        f"{updated} updated."
     )
 
 
-    examples = [
-        {
-            "inputs": {"question": "Where is order 1001?"},
-            "reference_outputs": {"answer": "Shipped"}
-        },
-        {
-            "inputs": {"question": "What is the status of order 1002?"},
-            "reference_outputs": {"answer": "Processing"}
-        },
-        {
-            "inputs": {"question": "Where is order 1003?"},
-            "reference_outputs": {"answer": "Delivered"}
-        },
-        {
-            "inputs": {"question": "How much is a laptop?"},
-            "reference_outputs": {"answer": "799"}
-        },
-        {
-            "inputs": {"question": "How much is a phone?"},
-            "reference_outputs": {"answer": "499"}
-        },
-        {
-            "inputs": {"question": "How much are headphones?"},
-            "reference_outputs": {"answer": "89"}
-        }
-    ]
-
-
-    client.create_examples(
-        dataset_name=dataset_name,
-        examples=examples
-    )
-
-
-    print("Dataset created successfully!")
-
-
-else:
-    print("Dataset already exists.")
+if __name__ == "__main__":
+    load_dotenv()
+    sync_dataset(Client())
