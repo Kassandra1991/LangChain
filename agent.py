@@ -13,6 +13,7 @@ from tools import (
 
 
 from prompts import BASIC_PROMPT, IMPROVED_PROMPT
+from rag import search_shop_policies
 
 
 load_dotenv()
@@ -36,7 +37,8 @@ def build_agent(prompt_version="basic"):
         tools=[
             get_order_status,
             get_product_price,
-            get_refund_policy
+            get_refund_policy,
+            search_shop_policies
         ],
 
 

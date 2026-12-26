@@ -2,3 +2,4 @@ langchain
 langchain-openai
 langsmith
 python-dotenv
+numpy
